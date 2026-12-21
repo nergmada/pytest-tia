@@ -16,7 +16,7 @@ import sys
 
 import pytest
 
-from tia import cli, imports, pytestcfg, store
+from tia import cli, diff, imports, pytestcfg, store
 
 GIT = ["git", "-c", "user.email=t@t", "-c", "user.name=t",
        "-c", "commit.gpgSign=false"]
@@ -123,6 +123,40 @@ def test_function_called_by_tests_only_stays_method_level(tmp_path):
     _write(root, {"calc.py": "def add(a, b):\n    return a + b\n\n"
                              "def mul(a, b):\n    return b * a\n"})
     assert set(_select(root, tia_map)) == {"test_calc.py::test_mul"}
+
+
+def test_removing_helper_and_blank_lines_selects_only_its_callers(tmp_path):
+    root = str(tmp_path)
+    calling_module = "import calc\n\ndef call_removed():\n    return calc.removed()\n"
+    unaffected = "def kept():\n    return 2\n"
+    tia_map = _record(root, {
+        "calc.py": "def removed():\n    return 1\n\n\n" + unaffected,
+        "caller.py": calling_module,
+        "conftest.py": "import calc\n",
+        "test_calc.py": "from caller import call_removed\n\n"
+                        "def test_removed():\n    assert call_removed() == 1\n",
+        "test_other.py": "def test_unrelated():\n    assert True\n",
+    })
+    _write(root, {
+        "calc.py": unaffected,
+        "caller.py": calling_module.replace("calc.removed()", "1"),
+    })
+    assert set(_select(root, tia_map)) == {"test_calc.py::test_removed"}
+
+
+@pytest.mark.parametrize(("old", "new", "line"), [
+    ('VALUE = """a\n\nb"""\n', 'VALUE = """a\nb"""\n', 2),
+    ("VALUE = 1 \\\n\n+2\n", "VALUE = 1 \\\n+2\n", 2),
+    ("VALUE = 1\n\nOTHER = 2\n", "VALUE = 1\nprint(VALUE)\nOTHER = 2\n", 2),
+])
+def test_blank_line_with_semantic_impact_stays_modified(tmp_path, old, new, line):
+    root = str(tmp_path)
+    _write(root, {"model.py": old})
+    _git(root, "init", "-q")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "base")
+    _write(root, {"model.py": new})
+    assert diff.changed_lines(cwd=root)["model.py"]["mod"] == {line}
 
 
 # --- pure helpers -----------------------------------------------------------
